@@ -1,0 +1,52 @@
+# Builds sftpmount from the private source repo and publishes the binary here,
+# where the app's auto-updater downloads it without a token.
+#
+# Triggered by pushing a tag vX.Y.Z to this repo (release.ps1 in the source repo
+# does that). The source is checked out at the same tag with a read-only deploy
+# key stored in the SOURCE_DEPLOY_KEY secret.
+name: Release
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out source at ${{ github.ref_name }}
+        uses: actions/checkout@v4
+        with:
+          repository: BeatsByTrobi/sftpdiskmount
+          ref: ${{ github.ref_name }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir dist
+          go build -trimpath -ldflags "-s -w -X main.version=$v" -o dist/sftpmount.exe .
+          ./dist/sftpmount.exe --version
+          cd dist && sha256sum sftpmount.exe > checksums.txt && cat checksums.txt
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/sftpmount.exe dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --title "sftpmount $GITHUB_REF_NAME" \
+            --notes "Installed automatically by sftpmount. To update right away, run: sftpmount update"
