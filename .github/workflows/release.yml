@@ -1,9 +1,16 @@
-# Builds sftpmount from the private source repo and publishes the binary here,
-# where the app's auto-updater downloads it without a token.
+# Builds Driveway from the private source repo and publishes it here, where
+# the installer is downloaded and the app's auto-updater fetches new versions
+# without a token.
 #
 # Triggered by pushing a tag vX.Y.Z to this repo (release.ps1 in the source repo
 # does that). The source is checked out at the same tag with a read-only deploy
 # key stored in the SOURCE_DEPLOY_KEY secret.
+#
+# Assets:
+#   DrivewaySetup.exe  per-user installer
+#   driveway.exe       the app; Driveway 1.2.0 and later update from this
+#   sftpmount.exe      the same file, for copies from before the rename
+#   checksums.txt      SHA-256 of all three, checked by the updater
 name: Release
 on:
   push:
@@ -21,7 +28,7 @@ jobs:
       - name: Check out source at ${{ github.ref_name }}
         uses: actions/checkout@v4
         with:
-          repository: BeatsByTrobi/sftpdiskmount
+          repository: BeatsByTrobi/Driveway
           ref: ${{ github.ref_name }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           persist-credentials: false
@@ -38,15 +45,35 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           mkdir dist
-          go build -trimpath -ldflags "-s -w -X main.version=$v" -o dist/sftpmount.exe .
-          ./dist/sftpmount.exe --version
-          cd dist && sha256sum sftpmount.exe > checksums.txt && cat checksums.txt
+          go build -trimpath -ldflags "-s -w -X main.version=$v" -o dist/driveway.exe .
+          ./dist/driveway.exe --version
+          cp dist/driveway.exe dist/sftpmount.exe
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $iscc /Q "/DAppVersion=$($env:GITHUB_REF_NAME.TrimStart('v'))" "/DExePath=..\dist\driveway.exe" installer\driveway.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Checksums
+        shell: bash
+        run: cd dist && sha256sum DrivewaySetup.exe driveway.exe sftpmount.exe > checksums.txt && cat checksums.txt
 
       - name: Publish release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/sftpmount.exe dist/checksums.txt \
-            --repo "$GITHUB_REPOSITORY" --title "sftpmount $GITHUB_REF_NAME" \
-            --notes "Installed automatically by sftpmount. To update right away, run: sftpmount update"
+          gh release create "$GITHUB_REF_NAME" \
+            dist/DrivewaySetup.exe dist/driveway.exe dist/sftpmount.exe dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --title "Driveway $GITHUB_REF_NAME" \
+            --notes "**New install:** download and run \`DrivewaySetup.exe\`.
+
+          Installed copies update themselves. To update right away, press \`U\` in Driveway or run \`driveway update\`.
+
+          \`sftpmount.exe\` is the same program as \`driveway.exe\`, kept for copies from before the rename to Driveway."
